@@ -199,7 +199,7 @@ export const SubtitlesWorkspace: React.FC<SubtitlesWorkspaceProps> = ({
 
   const [scriptOptions, setScriptOptions] = useState<SubtitleToScriptOptions>({
     ...DEFAULT_SUBTITLE_TO_SCRIPT_OPTIONS,
-    author: activeProject.author || 'Jeffrey (Online)',
+    author: activeProject.author || 'Writer',
   });
 
   const subtitleFileInputRef = useRef<HTMLInputElement>(null);

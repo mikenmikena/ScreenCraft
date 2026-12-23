@@ -70,7 +70,7 @@ export const DEFAULT_SCRIPT_TO_SUBTITLE_OPTIONS: ScriptToSubtitleOptions = {
 
 export const DEFAULT_SUBTITLE_TO_SCRIPT_OPTIONS: SubtitleToScriptOptions = {
   title: 'Imported Subtitle Screenplay',
-  author: 'Jeffrey (Online)',
+  author: 'Writer',
   documentCategory: 'film',
   defaultSceneHeading: 'INT. MAIN LOCATION - DAY',
   detectSceneBreaksOnGapSec: 10,
@@ -1087,7 +1087,7 @@ export function convertSubtitlesToStoryProject(
   return {
     id: `sub-import-${Date.now()}`,
     title: options.title.trim() || 'Imported Subtitle Screenplay',
-    author: options.author.trim() || 'Jeffrey (Online)',
+    author: options.author.trim() || 'Writer',
     lastModified: 'Converted from subtitles',
     documentCategory: options.documentCategory,
     scriptFormat: 'single_column_film',

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { StoryProject } from '../types/story';
 import {
   DOCUMENT_TEMPLATE_DEFS,
@@ -29,6 +29,9 @@ import {
   HardDriveUpload,
   Bookmark,
   Trash2,
+  Pencil,
+  Copy,
+  Download,
 } from 'lucide-react';
 import { BrandIcon } from './BrandIcon';
 
@@ -37,8 +40,13 @@ export type HomeSectionTab = 'all' | 'authoring' | 'production';
 interface ProjectsBrowserProps {
   projects: StoryProject[];
   currentProjectId: string;
+  defaultAuthor?: string;
   userTemplates?: UserDocumentTemplate[];
   onSelectProject: (id: string, workspace?: 'authoring' | 'production', subView?: 'stripboard' | 'cast_crew' | 'location_map') => void;
+  onRenameProject?: (id: string, nextTitle: string) => void;
+  onDuplicateProject?: (id: string) => void;
+  onDeleteProject?: (id: string) => void;
+  onExportProject?: (id: string) => void;
   onCreateFromDocumentTemplate: (
     kind: DocumentTemplateKind,
     options?: { title?: string; author?: string }
@@ -125,8 +133,13 @@ function getCategoryBadgeLabel(proj: StoryProject): { label: string; colorClass:
 export const ProjectsBrowser: React.FC<ProjectsBrowserProps> = ({
   projects,
   currentProjectId,
+  defaultAuthor = 'Writer',
   userTemplates = [],
   onSelectProject,
+  onRenameProject,
+  onDuplicateProject,
+  onDeleteProject,
+  onExportProject,
   onCreateFromDocumentTemplate,
   onCreateFromUserTemplate,
   onDeleteUserTemplate,
@@ -136,10 +149,17 @@ export const ProjectsBrowser: React.FC<ProjectsBrowserProps> = ({
   onCreateNewProductionSchedule,
   onOpenImportScriptModal,
 }) => {
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const [activeSection, setActiveSection] = useState<HomeSectionTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [draftTitle, setDraftTitle] = useState('');
-  const [draftAuthor, setDraftAuthor] = useState('Jeffrey (Online)');
+  const [draftAuthor, setDraftAuthor] = useState(defaultAuthor);
+  useEffect(() => {
+    setDraftAuthor(defaultAuthor);
+  }, [defaultAuthor]);
+  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Inline / Modal Production Template Wizards
   const [activeProdWizard, setActiveProdWizard] = useState<
@@ -148,7 +168,7 @@ export const ProjectsBrowser: React.FC<ProjectsBrowserProps> = ({
 
   // New Production State
   const [newProdTitle, setNewProdTitle] = useState('New Production Unit');
-  const [newProdStartDate, setNewProdStartDate] = useState('2026-11-24');
+  const [newProdStartDate, setNewProdStartDate] = useState(todayIso);
   const [newProdDays, setNewProdDays] = useState(3);
 
   // Import Production From Other Projects State
@@ -170,7 +190,7 @@ export const ProjectsBrowser: React.FC<ProjectsBrowserProps> = ({
     () => currentProjectId || projects[0]?.id || 'blank'
   );
   const [schedTitle, setSchedTitle] = useState('');
-  const [schedStartDate, setSchedStartDate] = useState('2026-11-24');
+  const [schedStartDate, setSchedStartDate] = useState(todayIso);
   const [schedDaysCount, setSchedDaysCount] = useState(3);
   const [schedCallTime, setSchedCallTime] = useState('07:30');
   const [schedWrapTime, setSchedWrapTime] = useState('19:00');
@@ -516,13 +536,19 @@ export const ProjectsBrowser: React.FC<ProjectsBrowserProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                   {filteredProjects.map((proj) => {
                     const isCurrent = proj.id === currentProjectId;
+                    const isRenaming = renamingProjectId === proj.id;
+                    const isConfirmingDelete = confirmDeleteId === proj.id;
                     const totalEighths = proj.scenes.reduce((acc, s) => acc + (s.eighths || 0), 0);
                     const cat = getCategoryBadgeLabel(proj);
 
                     return (
                       <div
                         key={proj.id}
-                        onClick={() => onSelectProject(proj.id, 'authoring')}
+                        onClick={() => {
+                          if (!isRenaming && !isConfirmingDelete) {
+                            onSelectProject(proj.id, 'authoring');
+                          }
+                        }}
                         className={`p-4 rounded-lg border transition-all cursor-pointer group ${
                           isCurrent
                             ? 'bg-[#28211a] border-[#ff7700]'
@@ -530,21 +556,62 @@ export const ProjectsBrowser: React.FC<ProjectsBrowserProps> = ({
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center space-x-2.5 min-w-0">
+                          <div className="flex items-center space-x-2.5 min-w-0 flex-1">
                             <div className="w-9 h-9 rounded bg-[#1a1a1a] flex items-center justify-center border border-[#3a3a3a] group-hover:border-[#ff7700] shrink-0">
                               <Film className="w-4 h-4 text-[#ff7700]" />
                             </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <h4 className="font-bold text-sm text-gray-100 group-hover:text-amber-300 transition-colors truncate">
-                                  {proj.title}
-                                </h4>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold shrink-0 ${cat.colorClass}`}
+                            <div className="min-w-0 flex-1">
+                              {isRenaming ? (
+                                <form
+                                  onClick={(e) => e.stopPropagation()}
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const trimmed = renameValue.trim();
+                                    if (trimmed && onRenameProject) {
+                                      onRenameProject(proj.id, trimmed);
+                                    }
+                                    setRenamingProjectId(null);
+                                  }}
+                                  className="flex items-center gap-1.5"
                                 >
-                                  {cat.label}
-                                </span>
-                              </div>
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={renameValue}
+                                    onChange={(e) => setRenameValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') setRenamingProjectId(null);
+                                    }}
+                                    className="flex-1 min-w-0 bg-[#121214] border border-[#ff7700] rounded px-2 py-0.5 text-xs text-white focus:outline-none"
+                                  />
+                                  <button
+                                    type="submit"
+                                    className="p-1 rounded bg-[#ff7700] text-black hover:bg-[#ff8c1a]"
+                                    aria-label="Save project title"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRenamingProjectId(null)}
+                                    className="p-1 rounded bg-[#333] text-gray-200 hover:bg-[#444]"
+                                    aria-label="Cancel rename"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </form>
+                              ) : (
+                                <div className="flex items-center gap-2">
+                                  <h4 className="font-bold text-sm text-gray-100 group-hover:text-amber-300 transition-colors truncate">
+                                    {proj.title}
+                                  </h4>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold shrink-0 ${cat.colorClass}`}
+                                  >
+                                    {cat.label}
+                                  </span>
+                                </div>
+                              )}
                               <div className="flex items-center space-x-2 text-[11px] text-gray-400 mt-0.5">
                                 <span className="flex items-center space-x-1 truncate">
                                   <User className="w-3 h-3 shrink-0" />
@@ -587,14 +654,97 @@ export const ProjectsBrowser: React.FC<ProjectsBrowserProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between mt-3 text-xs">
-                          <span className="text-[11px] text-gray-400">
-                            Open in Authoring Editor
-                          </span>
-                          <span className="text-[#ff8c1a] font-semibold flex items-center gap-0.5">
-                            <span>Open</span>
-                            <ChevronRight className="w-4 h-4" />
-                          </span>
+                        <div
+                          className="flex flex-wrap items-center justify-between gap-2 mt-3 pt-2.5 border-t border-[#2f2f2f] text-xs"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {isConfirmingDelete ? (
+                            <div className="flex items-center justify-between w-full gap-2">
+                              <span className="text-[11px] text-rose-300 font-medium">
+                                Delete &ldquo;{proj.title}&rdquo;?
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2 py-1 rounded bg-[#2d2d32] hover:bg-[#3a3a40] text-gray-200 text-[11px]"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteProject?.(proj.id);
+                                    setConfirmDeleteId(null);
+                                  }}
+                                  className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex items-center gap-1">
+                                {onRenameProject && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRenameValue(proj.title);
+                                      setRenamingProjectId(proj.id);
+                                    }}
+                                    className="p-1.5 rounded hover:bg-[#35353a] text-gray-400 hover:text-amber-300 transition-colors"
+                                    title="Rename project"
+                                    aria-label={`Rename ${proj.title}`}
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {onDuplicateProject && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDuplicateProject(proj.id)}
+                                    className="p-1.5 rounded hover:bg-[#35353a] text-gray-400 hover:text-cyan-300 transition-colors"
+                                    title="Duplicate project"
+                                    aria-label={`Duplicate ${proj.title}`}
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {onExportProject && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onExportProject(proj.id)}
+                                    className="p-1.5 rounded hover:bg-[#35353a] text-gray-400 hover:text-emerald-300 transition-colors"
+                                    title="Download .sccrft file"
+                                    aria-label={`Export ${proj.title}`}
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {onDeleteProject && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(proj.id)}
+                                    className="p-1.5 rounded hover:bg-rose-950/70 text-gray-400 hover:text-rose-400 transition-colors"
+                                    title="Delete project"
+                                    aria-label={`Delete ${proj.title}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => onSelectProject(proj.id, 'authoring')}
+                                className="text-[#ff8c1a] hover:text-amber-300 font-semibold flex items-center gap-0.5"
+                              >
+                                <span>Open</span>
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -822,7 +972,7 @@ export const ProjectsBrowser: React.FC<ProjectsBrowserProps> = ({
                     onClick={() => {
                       onCreateNewProduction({
                         title: newProdTitle.trim() || 'New Production Unit',
-                        author: draftAuthor.trim() || 'Jeffrey (Online)',
+                        author: draftAuthor.trim() || defaultAuthor || 'Writer',
                         startDate: newProdStartDate,
                         shootDays: newProdDays,
                       });

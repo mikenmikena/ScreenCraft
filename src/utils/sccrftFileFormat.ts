@@ -765,7 +765,7 @@ export function instantiateProjectFromUserTemplate(
     ...cloned,
     id: `proj-tpl-${uid}`,
     title: options?.title?.trim() || cloned.title || tpl.name,
-    author: options?.author?.trim() || cloned.author || 'Jeffrey (Online)',
+    author: options?.author?.trim() || cloned.author || 'Writer',
     lastModified: 'Created from template',
     documentCategory: tpl.category,
     scenes: remappedScenes,

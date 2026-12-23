@@ -13,6 +13,7 @@ import {
   MapMouseEvent,
 } from '@vis.gl/react-google-maps';
 import { Scene, ShootLocation, ShootLocationPhoto } from '../types/story';
+import { processUploadedImageFile } from '../utils/imageUpload';
 import {
   Layers,
   Users,
@@ -588,33 +589,30 @@ const InnerLocationMapWorkspace: React.FC<InnerLocationMapWorkspaceProps> = ({
     setPanTarget({ lat: roundedLat, lng: roundedLng, zoom: 14, seq: Date.now() });
   };
 
-  const handleUploadPhotos = (files: FileList | null) => {
+  const handleUploadPhotos = async (files: FileList | null) => {
     if (!files || !selectedLocation) return;
     const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
     if (imageFiles.length === 0) return;
 
-    Promise.all(
-      imageFiles.map(
-        (file) =>
-          new Promise<ShootLocationPhoto>((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => {
-              resolve({
-                id: `loc-photo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                url: typeof reader.result === 'string' ? reader.result : '',
-                caption: file.name.replace(/\.[^.]+$/, ''),
-                addedAt: new Date().toLocaleDateString(),
-              });
-            };
-            reader.readAsDataURL(file);
-          })
-      )
-    ).then((loadedPhotos) => {
-      const valid = loadedPhotos.filter((p) => p.url);
-      if (valid.length === 0) return;
-      persistLocationPatch(selectedLocation.id, {
-        photos: [...selectedLocation.photos, ...valid],
-      });
+    const loadedPhotos = await Promise.all(
+      imageFiles.map(async (file): Promise<ShootLocationPhoto | null> => {
+        try {
+          const dataUrl = await processUploadedImageFile(file, 960);
+          return {
+            id: `loc-photo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            url: dataUrl,
+            caption: file.name.replace(/\.[^.]+$/, ''),
+            addedAt: new Date().toLocaleDateString(),
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
+    const valid = loadedPhotos.filter((p): p is ShootLocationPhoto => !!p && !!p.url);
+    if (valid.length === 0) return;
+    persistLocationPatch(selectedLocation.id, {
+      photos: [...selectedLocation.photos, ...valid],
     });
   };
 

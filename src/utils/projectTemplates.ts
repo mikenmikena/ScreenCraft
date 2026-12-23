@@ -177,7 +177,8 @@ export function createProjectFromDocumentTemplate(
   options?: { title?: string; author?: string }
 ): StoryProject {
   const uid = Date.now();
-  const author = options?.author?.trim() || 'Jeffrey (Online)';
+  const author = options?.author?.trim() || 'Writer';
+  const todayIso = new Date().toISOString().slice(0, 10);
 
   if (kind === 'stage') {
     const title = options?.title?.trim() || 'Untitled Stage Play';
@@ -266,7 +267,7 @@ export function createProjectFromDocumentTemplate(
       elements,
       tags: [],
       comments: [],
-      strips: buildMultiDayStripsFromScenes(scenes, 1, '2026-11-23', '10:00', '18:00'),
+      strips: buildMultiDayStripsFromScenes(scenes, 1, todayIso, '10:00', '18:00'),
       characters: [
         { name: 'CLARA', color: '#f59e0b', scenesCount: 1, speakingLines: 1 },
         { name: 'MARCUS', color: '#38bdf8', scenesCount: 1, speakingLines: 1 },
@@ -459,7 +460,7 @@ export function createProjectFromDocumentTemplate(
       elements,
       tags: [],
       comments: [],
-      strips: buildMultiDayStripsFromScenes(scenes, 1, '2026-11-23', '08:00', '19:00'),
+      strips: buildMultiDayStripsFromScenes(scenes, 1, todayIso, '08:00', '19:00'),
       characters: [{ name: 'PRODUCER NORA', color: '#22d3ee', scenesCount: 2, speakingLines: 1 }],
       storyboards: [],
     };
@@ -525,7 +526,7 @@ export function createProjectFromDocumentTemplate(
     elements,
     tags: [],
     comments: [],
-    strips: buildMultiDayStripsFromScenes(scenes, 1, '2026-11-23', '09:00', '18:00'),
+    strips: buildMultiDayStripsFromScenes(scenes, 1, todayIso, '09:00', '18:00'),
     characters: [{ name: 'WRITER', color: '#ff9f43', scenesCount: 1, speakingLines: 1 }],
     storyboards: [],
   };
@@ -539,8 +540,8 @@ export function createNewProductionProject(options?: {
 }): StoryProject {
   const uid = Date.now();
   const title = options?.title?.trim() || 'New Production Unit';
-  const author = options?.author?.trim() || 'Jeffrey (Online)';
-  const startDate = options?.startDate || '2026-11-24';
+  const author = options?.author?.trim() || 'Writer';
+  const startDate = options?.startDate || new Date().toISOString().slice(0, 10);
   const shootDays = options?.shootDays || 2;
 
   const sc1 = `sc-prod-${uid}-1`;
@@ -748,7 +749,13 @@ export function cloneProductionAssetsFromProject(
       comments: [],
       strips: parts.strips
         ? source.strips.map((st, idx) => ({ ...st, id: `imp-st-${uid}-${idx}` }))
-        : buildMultiDayStripsFromScenes(clonedScenes, 2, '2026-11-24', '08:00', '18:30'),
+        : buildMultiDayStripsFromScenes(
+            clonedScenes,
+            2,
+            new Date().toISOString().slice(0, 10),
+            '08:00',
+            '18:30'
+          ),
       crewMembers: parts.crew
         ? (source.crewMembers || []).map((m, idx) => ({
             ...m,

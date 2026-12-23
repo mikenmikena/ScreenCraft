@@ -42,8 +42,9 @@ export const RustDesktopHub: React.FC<RustDesktopHubProps> = ({ currentProject }
     eighths: number;
     scenesCount: number;
     tokensParsed: number;
-    memoryKb: number;
-    status: string;
+    wordCount: number;
+    dialogueLines: number;
+    payloadKb: number;
   } | null>(null);
 
   const fileContents: Record<string, string> = {
@@ -84,23 +85,36 @@ export const RustDesktopHub: React.FC<RustDesktopHubProps> = ({ currentProject }
     }
   };
 
-  const runLiveRustBenchmark = () => {
+  const runLiveParserDiagnostic = () => {
     const startTime = performance.now();
-    // Simulate Rust parsing loop
-    const totalLines = currentProject.elements.reduce(
-      (acc, el) => acc + Math.max(1, Math.ceil(el.text.length / 50)),
-      0
-    );
+    let totalLines = 0;
+    let wordCount = 0;
+    let dialogueLines = 0;
+
+    for (const el of currentProject.elements) {
+      const text = el.text || '';
+      totalLines += Math.max(1, Math.ceil(text.length / 50));
+      const trimmed = text.trim();
+      if (trimmed) {
+        wordCount += trimmed.split(/\s+/).length;
+      }
+      if (el.type === 'DIALOGUE' || el.type === 'VOICE_OVER') {
+        dialogueLines += 1;
+      }
+    }
+
     const calculatedEighths = Math.max(1, Math.round((totalLines / 55) * 8));
+    const payloadBytes = new Blob([JSON.stringify(currentProject)]).size;
     const elapsed = performance.now() - startTime;
 
     setLiveBenchResult({
-      timeMs: Math.max(0.4, Number(elapsed.toFixed(2))),
+      timeMs: Number(elapsed.toFixed(2)),
       eighths: calculatedEighths,
       scenesCount: currentProject.scenes.length,
       tokensParsed: currentProject.elements.length,
-      memoryKb: Math.round(1024 + currentProject.elements.length * 1.5),
-      status: 'PARSED_SUCCESS_NATIVE',
+      wordCount,
+      dialogueLines,
+      payloadKb: Number((payloadBytes / 1024).toFixed(1)),
     });
   };
 
@@ -174,54 +188,60 @@ export const RustDesktopHub: React.FC<RustDesktopHubProps> = ({ currentProject }
           </div>
         </div>
 
-        {/* Live Rust Engine Benchmarking & Test Runner */}
+        {/* Live Screenplay Parser Diagnostic (runs in browser on real project data) */}
         <div className="bg-[#222222] p-4 rounded border border-[#3a3a3a] space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center space-x-2">
               <Zap className="w-4 h-4 text-amber-400" />
               <span className="font-bold text-gray-200 uppercase tracking-wider text-xs">
-                Live Rust Screenplay Parsing Engine
+                Live Screenplay Parser Diagnostic (Browser JS/TS)
               </span>
             </div>
             <button
-              onClick={runLiveRustBenchmark}
+              onClick={runLiveParserDiagnostic}
               className="px-3 py-1.5 bg-[#2d1f14] hover:bg-[#ff7700] text-amber-300 hover:text-white rounded border border-[#e67300]/40 flex items-center space-x-1.5 font-semibold transition-colors"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Run Rust Parser on "{currentProject.title}"</span>
+              <span>Analyze &ldquo;{currentProject.title}&rdquo;</span>
             </button>
           </div>
 
           {liveBenchResult && (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-[#191919] p-3 rounded border border-[#333]">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-[#191919] p-3 rounded border border-[#333]">
               <div>
-                <span className="text-[10px] text-gray-400 block uppercase">Parse Latency:</span>
+                <span className="text-[10px] text-gray-400 block uppercase">Measured Time:</span>
                 <span className="font-mono text-emerald-400 font-bold text-sm">
                   {liveBenchResult.timeMs} ms
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-gray-400 block uppercase">Hollywood Eighths:</span>
+                <span className="text-[10px] text-gray-400 block uppercase">Est. Eighths:</span>
                 <span className="font-mono text-cyan-400 font-bold text-sm">
-                  {liveBenchResult.eighths} 8ths ({liveBenchResult.eighths / 8} pgs)
+                  {liveBenchResult.eighths} ({(liveBenchResult.eighths / 8).toFixed(1)} pg)
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-gray-400 block uppercase">Scenes Parsed:</span>
+                <span className="text-[10px] text-gray-400 block uppercase">Scenes:</span>
                 <span className="font-mono text-amber-400 font-bold text-sm">
-                  {liveBenchResult.scenesCount} scenes
+                  {liveBenchResult.scenesCount}
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-gray-400 block uppercase">Screenplay Elements:</span>
+                <span className="text-[10px] text-gray-400 block uppercase">Elements / Words:</span>
                 <span className="font-mono text-purple-400 font-bold text-sm">
-                  {liveBenchResult.tokensParsed} nodes
+                  {liveBenchResult.tokensParsed} / {liveBenchResult.wordCount}
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-gray-400 block uppercase">Rust Core Memory:</span>
+                <span className="text-[10px] text-gray-400 block uppercase">Dialogue Cues:</span>
+                <span className="font-mono text-sky-400 font-bold text-sm">
+                  {liveBenchResult.dialogueLines}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-gray-400 block uppercase">Serialized Size:</span>
                 <span className="font-mono text-gray-300 font-bold text-sm">
-                  {liveBenchResult.memoryKb} KB
+                  {liveBenchResult.payloadKb} KB
                 </span>
               </div>
             </div>

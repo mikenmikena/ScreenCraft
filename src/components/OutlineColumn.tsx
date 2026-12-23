@@ -1052,7 +1052,7 @@ export const OutlineColumn: React.FC<OutlineColumnProps> = ({
                     <span className="text-gray-400">Target Date:</span>
                     <input
                       type="date"
-                      value={selectedScene.shootingStartDate || '2026-11-10'}
+                      value={selectedScene.shootingStartDate || new Date().toISOString().slice(0, 10)}
                       onChange={(e) =>
                         onUpdateScene({ ...selectedScene, shootingStartDate: e.target.value })
                       }

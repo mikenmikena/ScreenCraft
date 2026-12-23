@@ -101,65 +101,52 @@ import {
 import { ExportFormatType } from './utils/exportPreviewFormatter';
 import { printScreenplayDocument } from './utils/printHelper';
 import { downloadHelpManualPdf } from './utils/helpManualPdfGenerator';
-import { Upload, X, Clock, Save, CheckCircle, Download, BookmarkPlus } from 'lucide-react';
-
-const STORAGE_KEY_PROJECTS = 'adobe_story_projects_v1';
-const STORAGE_KEY_CURRENT_ID = 'adobe_story_current_project_id';
-const STORAGE_KEY_LAST_SAVED = 'adobe_story_last_saved_at';
+import {
+  DEFAULT_USER_PROFILE,
+  UserProfile,
+  downloadWorkspaceBackup,
+  estimateSerializedBytes,
+  formatStorageBytes,
+  idbClearWorkspace,
+  loadLegacyProjectsSync,
+  loadWorkspaceFromIndexedDb,
+  parseWorkspaceBackupJson,
+  saveWorkspaceToIndexedDb,
+} from './utils/projectStorage';
+import {
+  Upload,
+  X,
+  Clock,
+  Save,
+  CheckCircle,
+  Download,
+  BookmarkPlus,
+  MessageSquare,
+} from 'lucide-react';
 
 export default function App() {
-  const [projects, setProjects] = useState<StoryProject[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_PROJECTS);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          // Ensure legacy saved projects inherit sample crewMembers / characterRelationships if absent
-          return parsed.map((proj: StoryProject) => {
-            const sampleMatch = SAMPLE_PROJECTS.find((sp) => sp.id === proj.id);
-            if (
-              Array.isArray(proj.crewMembers) &&
-              (proj.characterRelationships !== undefined || !sampleMatch?.characterRelationships)
-            ) {
-              return proj;
-            }
-            return {
-              ...proj,
-              crewMembers: Array.isArray(proj.crewMembers)
-                ? proj.crewMembers
-                : sampleMatch?.crewMembers || [],
-              ...(proj.characterRelationships === undefined && sampleMatch?.characterRelationships
-                ? { characterRelationships: sampleMatch.characterRelationships }
-                : {}),
-            };
-          });
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load projects from localStorage:', e);
-    }
-    return SAMPLE_PROJECTS;
-  });
+  const initialLegacySnapshot = React.useMemo(
+    () => loadLegacyProjectsSync(SAMPLE_PROJECTS),
+    []
+  );
 
-  const [currentProjectId, setCurrentProjectId] = useState<string>(() => {
-    try {
-      const savedId = localStorage.getItem(STORAGE_KEY_CURRENT_ID);
-      if (savedId) return savedId;
-    } catch (e) {
-      // fallback
-    }
-    return 'cos-intro';
-  });
-
-  const [lastSavedTime, setLastSavedTime] = useState<string>(() => {
-    try {
-      const savedTime = localStorage.getItem(STORAGE_KEY_LAST_SAVED);
-      if (savedTime) return savedTime;
-    } catch (e) {
-      // fallback
-    }
-    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  });
+  const [projects, setProjects] = useState<StoryProject[]>(initialLegacySnapshot.projects);
+  const [currentProjectId, setCurrentProjectId] = useState<string>(
+    initialLegacySnapshot.currentProjectId
+  );
+  const [lastSavedTime, setLastSavedTime] = useState<string>(
+    initialLegacySnapshot.lastSavedAt
+  );
+  const [userProfile, setUserProfile] = useState<UserProfile>(
+    initialLegacySnapshot.userProfile
+  );
+  const [storageEngine, setStorageEngine] = useState<'indexeddb' | 'localstorage'>('indexeddb');
+  const [storageBytes, setStorageBytes] = useState<number>(() =>
+    estimateSerializedBytes(initialLegacySnapshot.projects)
+  );
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isDirty, setIsDirty] = useState<boolean>(false);
+  const [isHydrated, setIsHydrated] = useState<boolean>(false);
 
   const [isSaving, setIsSaving] = useState(false);
   const [activeWorkspace, setActiveWorkspace] = useState<ActiveWorkspace>('projects');
@@ -196,6 +183,9 @@ export default function App() {
   const [isLeftPanelCollapsed, setIsLeftPanelCollapsed] = useState(false);
   const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState(false);
   const [isQuickNotesOpen, setIsQuickNotesOpen] = useState(false);
+  const [isCommentModalOpen, setIsCommentModalOpen] = useState(false);
+  const [commentTargetElementId, setCommentTargetElementId] = useState<string | undefined>(undefined);
+  const [commentDraftText, setCommentDraftText] = useState('');
   const [inspectorRequestedTab, setInspectorRequestedTab] = useState<{
     tab: InspectorTabId;
     subMode?: 'spelling' | 'grammar';
@@ -260,9 +250,10 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
   }, []);
 
-  // Ref to always hold latest state for the 30-second recurring interval
-  const stateRef = React.useRef({ projects, currentProjectId });
-  stateRef.current = { projects, currentProjectId };
+  // Ref to always hold latest state for async saves and recurring intervals
+  const stateRef = React.useRef({ projects, currentProjectId, userProfile });
+  stateRef.current = { projects, currentProjectId, userProfile };
+  const skipNextAutosaveRef = React.useRef(true);
 
   // Screenplay Element Revision Tracking Refs
   const initialElementTextsRef = React.useRef<Map<string, string>>(new Map());
@@ -330,38 +321,105 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  // Persist project state to localStorage and record 'Last saved at' timestamp
-  const saveProjectState = React.useCallback((isAutoSave: boolean = false) => {
+  // Hydrate workspace from IndexedDB on startup (auto-migrating legacy localStorage data)
+  useEffect(() => {
+    let active = true;
+    void loadWorkspaceFromIndexedDb(SAMPLE_PROJECTS).then((loaded) => {
+      if (!active) return;
+      skipNextAutosaveRef.current = true;
+      setProjects(loaded.projects);
+      setCurrentProjectId(loaded.currentProjectId);
+      setLastSavedTime(loaded.lastSavedAt);
+      setUserProfile(loaded.userProfile);
+      setStorageEngine(loaded.source === 'localstorage' ? 'localstorage' : 'indexeddb');
+      setStorageBytes(estimateSerializedBytes(loaded.projects));
+      setIsHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist project state to IndexedDB (with localStorage fallback) and record real byte usage
+  const saveProjectState = React.useCallback(async (isAutoSave: boolean = false) => {
     setIsSaving(true);
     try {
       const now = new Date();
-      const formattedTime = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      const { projects: curProjects, currentProjectId: curId } = stateRef.current;
+      const formattedTime = now.toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const {
+        projects: curProjects,
+        currentProjectId: curId,
+        userProfile: curProfile,
+      } = stateRef.current;
 
-      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(curProjects));
-      localStorage.setItem(STORAGE_KEY_CURRENT_ID, curId);
-      localStorage.setItem(STORAGE_KEY_LAST_SAVED, formattedTime);
+      const result = await saveWorkspaceToIndexedDb({
+        projects: curProjects,
+        currentProjectId: curId,
+        lastSavedAt: formattedTime,
+        userProfile: curProfile,
+      });
 
+      setStorageEngine(result.engine);
+      setStorageBytes(result.bytes);
       setLastSavedTime(formattedTime);
+      setSaveError(null);
+      setIsDirty(false);
 
       if (!isAutoSave) {
-        showToast(`Document saved at ${formattedTime}`);
+        showToast(
+          `Saved to ${result.engine === 'indexeddb' ? 'IndexedDB' : 'localStorage'} at ${formattedTime}`
+        );
       }
     } catch (err) {
-      console.error('Error saving project to localStorage:', err);
+      const message =
+        err instanceof Error ? err.message : 'Storage quota exceeded or unavailable.';
+      setSaveError(message);
+      if (!isAutoSave) {
+        showToast(`Save failed: ${message}`);
+      }
     } finally {
-      setTimeout(() => setIsSaving(false), 600);
+      setTimeout(() => setIsSaving(false), 350);
     }
   }, []);
 
-  // Auto-save every 30 seconds
+  // Debounced auto-save whenever projects, active project, or user profile change
+  useEffect(() => {
+    if (!isHydrated) return;
+    if (skipNextAutosaveRef.current) {
+      skipNextAutosaveRef.current = false;
+      return;
+    }
+    setIsDirty(true);
+    const timer = setTimeout(() => {
+      void saveProjectState(true);
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [projects, currentProjectId, userProfile, isHydrated, saveProjectState]);
+
+  // Periodic safety auto-save every 30 seconds if unsaved changes exist
   useEffect(() => {
     const interval = setInterval(() => {
-      saveProjectState(true);
-    }, 30000); // 30 seconds
-
+      if (isHydrated && isDirty) {
+        void saveProjectState(true);
+      }
+    }, 30000);
     return () => clearInterval(interval);
-  }, [saveProjectState]);
+  }, [isHydrated, isDirty, saveProjectState]);
+
+  // Warn user if closing tab while an unsaved write is pending
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isDirty && !saveError) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty, saveError]);
 
   // Track last focused screenplay input cursor selection so Edit menu actions act on exact position
   useEffect(() => {
@@ -644,7 +702,7 @@ export default function App() {
           id: `rev-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           timestamp: new Date().toISOString(),
           dateFormatted: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          author: currentProject.author || 'Jeffrey (Online)',
+          author: userProfile.displayName || currentProject.author || 'Writer',
           changeType: 'text_edit',
           elementType: el?.type || 'ACTION',
           sceneId: el?.sceneId || scene?.id,
@@ -778,7 +836,7 @@ export default function App() {
           id: `rev-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           timestamp: new Date().toISOString(),
           dateFormatted: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          author: proj.author || 'Jeffrey (Online)',
+          author: userProfile.displayName || proj.author || 'Writer',
           changeType: 'element_type_changed',
           elementType: type,
           sceneId: target.sceneId || scene?.id,
@@ -836,7 +894,7 @@ export default function App() {
         id: `rev-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         timestamp: new Date().toISOString(),
         dateFormatted: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        author: proj.author || 'Jeffrey (Online)',
+        author: userProfile.displayName || proj.author || 'Writer',
         changeType: 'element_added',
         elementType: type,
         sceneId: scene?.id,
@@ -869,7 +927,7 @@ export default function App() {
           id: `rev-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           timestamp: new Date().toISOString(),
           dateFormatted: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          author: proj.author || 'Jeffrey (Online)',
+          author: userProfile.displayName || proj.author || 'Writer',
           changeType: 'element_deleted',
           elementType: target.type,
           sceneId: target.sceneId || scene?.id,
@@ -906,7 +964,7 @@ export default function App() {
           id: `rev-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           timestamp: new Date().toISOString(),
           dateFormatted: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          author: proj.author || 'Jeffrey (Online)',
+          author: userProfile.displayName || proj.author || 'Writer',
           changeType: 'scene_property_changed',
           sceneId: updatedScene.id,
           sceneNumber: updatedScene.sceneNumber,
@@ -975,7 +1033,7 @@ export default function App() {
         id: `rev-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         timestamp: new Date().toISOString(),
         dateFormatted: 'Just now',
-        author: proj.author || 'Jeffrey (Online)',
+        author: userProfile.displayName || proj.author || 'Writer',
         changeType: 'text_edit',
         elementType: revision.elementType,
         sceneId: revision.sceneId,
@@ -1004,7 +1062,7 @@ export default function App() {
         id: `rev-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         timestamp: new Date().toISOString(),
         dateFormatted: 'Just now',
-        author: proj.author || 'Jeffrey (Online)',
+        author: userProfile.displayName || proj.author || 'Writer',
         changeType: 'draft_milestone',
         description: `Locked Production Draft: ${draftName}`,
         draftLabel: draftName,
@@ -1023,13 +1081,15 @@ export default function App() {
 
   // Comments Operations
   const handleAddComment = (text: string, elementId?: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
     const newComment: StoryComment = {
       id: `c-${Date.now()}`,
       sceneId: selectedSceneId || (currentProject.scenes[0]?.id ?? 'scene-1'),
-      elementId: elementId || currentProject.elements[0]?.id,
-      author: 'Jeffrey (Online)',
-      createdAt: 'Just now',
-      text,
+      elementId: elementId || focusedElementId || currentProject.elements[0]?.id,
+      author: userProfile.displayName || currentProject.author || 'Writer',
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      text: trimmed,
       resolved: false,
       page: 1,
     };
@@ -1039,6 +1099,12 @@ export default function App() {
       comments: [newComment, ...proj.comments],
     }));
     showToast('Comment added to script margin');
+  };
+
+  const handleOpenCommentModal = (elementId?: string) => {
+    setCommentTargetElementId(elementId || focusedElementId || currentProject.elements[0]?.id);
+    setCommentDraftText('');
+    setIsCommentModalOpen(true);
   };
 
   const handleResolveComment = (commentId: string) => {
@@ -1164,7 +1230,7 @@ export default function App() {
         id: `rev-fix-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         timestamp: editedIso,
         dateFormatted: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        author: proj.author || 'Jeffrey (Online)',
+        author: userProfile.displayName || proj.author || 'Writer',
         changeType: 'text_edit',
         elementType: target?.type || 'ACTION',
         sceneId: target?.sceneId || scene?.id,
@@ -2196,8 +2262,8 @@ export default function App() {
         role: `Cast — ${ch.name}`,
         characterName: ch.name.toUpperCase(),
         unionStatus: 'SAG-AFTRA',
-        email: `${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@cast.example`,
-        phone: 'Pending',
+        email: '',
+        phone: '',
         preferredContact: 'Phone',
         payRate: 1000,
         payBasis: 'Daily',
@@ -2314,10 +2380,8 @@ export default function App() {
           characterName: upperRole,
           unionStatus: candidate.unionStatus || 'SAG-AFTRA',
           avatarUrl: candidate.headshotUrl,
-          email:
-            candidate.email ||
-            `${actorClean.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@cast.example`,
-          phone: candidate.phone || 'Pending',
+          email: candidate.email || '',
+          phone: candidate.phone || '',
           agencyOrCompany: candidate.agentOrRep,
           preferredContact: 'Email',
           payRate: candidate.dayRateEstimate || 1200,
@@ -2796,13 +2860,118 @@ export default function App() {
     kind: DocumentTemplateKind,
     options?: { title?: string; author?: string }
   ) => {
-    const newProj = createProjectFromDocumentTemplate(kind, options);
+    const newProj = createProjectFromDocumentTemplate(kind, {
+      ...options,
+      author: options?.author?.trim() || userProfile.displayName || 'Writer',
+    });
     setProjects((prev) => [newProj, ...prev]);
     setCurrentProjectId(newProj.id);
     setSelectedSceneId(newProj.scenes[0]?.id || null);
     setFocusedElementId(newProj.elements[0]?.id || null);
     setActiveWorkspace('authoring');
     showToast(`Created ${kind.toUpperCase()} document: ${newProj.title}`);
+  };
+
+  const handleRenameProject = (id: string, nextTitle: string) => {
+    const clean = nextTitle.trim();
+    if (!clean) return;
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === id ? { ...p, title: clean, lastModified: 'Renamed just now' } : p
+      )
+    );
+    showToast(`Renamed project to "${clean}"`);
+  };
+
+  const handleDuplicateProject = (id: string) => {
+    const source = projects.find((p) => p.id === id);
+    if (!source) return;
+    const cloned: StoryProject = JSON.parse(JSON.stringify(source));
+    cloned.id = `${source.id}-copy-${Date.now()}`;
+    cloned.title = `${source.title} (Copy)`;
+    cloned.lastModified = 'Duplicated just now';
+    setProjects((prev) => [cloned, ...prev]);
+    showToast(`Duplicated "${source.title}"`);
+  };
+
+  const handleDeleteProject = (id: string) => {
+    const target = projects.find((p) => p.id === id);
+    if (!target) return;
+    const remaining = projects.filter((p) => p.id !== id);
+    if (remaining.length === 0) {
+      const fresh = createProjectFromDocumentTemplate('film', {
+        title: 'Untitled Feature Screenplay',
+        author: userProfile.displayName || 'Writer',
+      });
+      setProjects([fresh]);
+      setCurrentProjectId(fresh.id);
+      setSelectedSceneId(fresh.scenes[0]?.id || null);
+      setFocusedElementId(fresh.elements[0]?.id || null);
+    } else {
+      setProjects(remaining);
+      if (currentProjectId === id) {
+        setCurrentProjectId(remaining[0].id);
+        setSelectedSceneId(remaining[0].scenes[0]?.id || null);
+        setFocusedElementId(remaining[0].elements[0]?.id || null);
+      }
+    }
+    showToast(`Deleted "${target.title}"`);
+  };
+
+  const handleExportProjectSccrft = async (id: string) => {
+    const target = projects.find((p) => p.id === id);
+    if (!target) return;
+    const res = await saveSccrftLocally(target, {
+      customFileName: getSanitizedSccrftFileName(target.title),
+    });
+    if (res.status === 'saved') {
+      showToast(`Exported ${res.fileName}`);
+    }
+  };
+
+  const handleUpdateUserProfile = (next: UserProfile) => {
+    setUserProfile(next);
+    showToast(`Author profile updated (${next.displayName})`);
+  };
+
+  const handleExportWorkspaceBackup = () => {
+    const res = downloadWorkspaceBackup(projects, currentProjectId, userProfile);
+    showToast(`Downloaded ${res.filename} (${formatStorageBytes(res.bytes)})`);
+  };
+
+  const handleImportWorkspaceBackup = async (file: File) => {
+    try {
+      const raw = await file.text();
+      const backup = parseWorkspaceBackupJson(raw);
+      setProjects(backup.projects);
+      setCurrentProjectId(backup.currentProjectId);
+      setUserProfile(backup.userProfile);
+      const active =
+        backup.projects.find((p) => p.id === backup.currentProjectId) ||
+        backup.projects[0];
+      setSelectedSceneId(active.scenes[0]?.id || null);
+      setFocusedElementId(active.elements[0]?.id || null);
+      showToast(`Restored ${backup.projects.length} project(s) from backup`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid backup file.';
+      showToast(`Restore failed: ${msg}`);
+    }
+  };
+
+  const handleResetWorkspace = async () => {
+    try {
+      await idbClearWorkspace();
+    } catch {
+      // ignore
+    }
+    const freshSamples: StoryProject[] = JSON.parse(JSON.stringify(SAMPLE_PROJECTS));
+    setProjects(freshSamples);
+    setCurrentProjectId(freshSamples[0].id);
+    setUserProfile({ ...DEFAULT_USER_PROFILE });
+    setSelectedSceneId(freshSamples[0].scenes[0]?.id || null);
+    setFocusedElementId(freshSamples[0].elements[0]?.id || null);
+    setActiveWorkspace('projects');
+    showToast('Workspace reset to starter projects');
   };
 
   const handleCreateNewProduction = (options: {
@@ -2918,7 +3087,7 @@ export default function App() {
     const importedProject: StoryProject = {
       id: `import-${Date.now()}`,
       title: 'Imported Screenplay',
-      author: 'Jeffrey (Online)',
+      author: userProfile.displayName || 'Writer',
       lastModified: 'Imported today',
       scenes: parsed.scenes,
       elements: parsed.elements,
@@ -3102,7 +3271,12 @@ export default function App() {
         }
         onRecalculate={handleRecalculate}
         onAddDayBreak={handleAddDayBreak}
-        onAddComment={() => handleAddComment('Review note added from menu')}
+        onAddComment={() => handleOpenCommentModal()}
+        onOpenTagElement={() => {
+          setActiveWorkspace('authoring');
+          setIsRightPanelCollapsed(false);
+          setInspectorRequestedTab({ tab: 'tags', nonce: Date.now() });
+        }}
         onOpenCastingStudio={() => {
           setProductionRequestedTab({ tab: 'casting', nonce: Date.now() });
           setActiveWorkspace('production');
@@ -3343,10 +3517,7 @@ export default function App() {
                       const comm = currentProject.comments.find((c) => c.id === id);
                       if (comm) showToast(`Comment by ${comm.author}: "${comm.text}"`);
                     }}
-                    onAddCommentForElement={(elId) => {
-                      const text = prompt('Enter review note for this element:');
-                      if (text) handleAddComment(text, elId);
-                    }}
+                    onAddCommentForElement={(elId) => handleOpenCommentModal(elId)}
                     zoomLevel={zoomLevel}
                   />
 
@@ -3616,7 +3787,12 @@ export default function App() {
           <ProjectsBrowser
             projects={projects}
             currentProjectId={currentProjectId}
+            defaultAuthor={userProfile.displayName}
             userTemplates={userTemplates}
+            onRenameProject={handleRenameProject}
+            onDuplicateProject={handleDuplicateProject}
+            onDeleteProject={handleDeleteProject}
+            onExportProject={handleExportProjectSccrft}
             onSelectProject={(id, workspace = 'authoring', subView = 'stripboard') => {
               setCurrentProjectId(id);
               setSelectedSceneId(null);
@@ -3644,50 +3820,68 @@ export default function App() {
         )}
       </div>
 
-      {/* Bottom Status Bar matching Adobe Story Screenshots */}
-      <footer className="h-6 bg-[#181818] border-t border-[#333] px-3 flex items-center justify-between text-[11px] text-gray-400 select-none flex-shrink-0">
-        <div className="flex items-center space-x-3">
+      {/* Bottom Status Bar */}
+      <footer className="h-6 bg-[#181818] border-t border-[#333] px-3 flex items-center justify-between gap-3 text-[11px] text-gray-400 select-none flex-shrink-0 overflow-x-auto">
+        <div className="flex items-center space-x-3 whitespace-nowrap">
           <span className="flex items-center space-x-1.5">
             <span
               className={`w-2 h-2 rounded-full transition-colors ${
-                isSaving ? 'bg-amber-400 animate-ping' : 'bg-emerald-500'
+                saveError
+                  ? 'bg-rose-500'
+                  : isSaving
+                  ? 'bg-amber-400 animate-ping'
+                  : isDirty
+                  ? 'bg-amber-400'
+                  : 'bg-emerald-500'
               }`}
             ></span>
-            <span className={isSaving ? 'text-amber-400 font-semibold' : 'text-gray-300'}>
-              {isSaving ? 'Auto-saving...' : 'Document saved'}
+            <span
+              className={
+                saveError
+                  ? 'text-rose-400 font-semibold'
+                  : isSaving || isDirty
+                  ? 'text-amber-400 font-semibold'
+                  : 'text-gray-300'
+              }
+            >
+              {saveError
+                ? 'Save error'
+                : isSaving
+                ? 'Saving...'
+                : isDirty
+                ? 'Unsaved changes'
+                : 'Saved'}
             </span>
           </span>
           <span className="text-gray-600">|</span>
           <span className="flex items-center space-x-1.5 text-gray-300">
             <Clock className="w-3 h-3 text-[#ff7700]" />
             <span>
-              Last saved at <span className="text-amber-400 font-mono font-medium">{lastSavedTime}</span>
+              Last saved <span className="text-amber-400 font-mono font-medium">{lastSavedTime}</span>
             </span>
           </span>
           <span className="text-gray-600">|</span>
           <button
-            onClick={() => saveProjectState(false)}
+            onClick={() => void saveProjectState(false)}
             className="text-amber-500 hover:text-amber-400 hover:underline flex items-center space-x-1"
-            title="Save immediately to localStorage (Ctrl+S)"
+            title="Save immediately to local database (Ctrl+S)"
           >
             <Save className="w-3 h-3" />
             <span>Save Now</span>
           </button>
           <span className="text-gray-600">|</span>
-          <span>Auto-save: <span className="text-emerald-400 font-medium">Every 30s</span></span>
-          <span className="text-gray-600">|</span>
           <span>Workspace: {activeWorkspace}</span>
         </div>
 
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center space-x-3 whitespace-nowrap">
           <span>
-            Page: 1 / {Math.max(1, Math.ceil(currentProject.scenes.reduce((a, s) => a + s.eighths, 0) / 8))}
+            Pages: {Math.max(1, Math.ceil(currentProject.scenes.reduce((a, s) => a + s.eighths, 0) / 8))}
           </span>
           <span className="text-gray-600">|</span>
           <span>{currentProject.elements.length} Elements</span>
           <span className="text-gray-600">|</span>
-          <span className="text-cyan-400 font-mono">
-            Rust Core: Ready (Tauri v2)
+          <span className="text-emerald-400 font-mono" title={saveError || 'Local browser storage engine'}>
+            {storageEngine === 'indexeddb' ? 'IndexedDB' : 'localStorage'} · {formatStorageBytes(storageBytes)}
           </span>
         </div>
       </footer>
@@ -3761,7 +3955,15 @@ export default function App() {
       {isPreferencesOpen && (
         <PreferencesModal
           project={currentProject}
+          projectCount={projects.length}
+          storageEngine={storageEngine}
+          storageBytes={storageBytes}
+          userProfile={userProfile}
           onUpdateTypography={handleUpdateProjectTypography}
+          onUpdateUserProfile={handleUpdateUserProfile}
+          onExportWorkspaceBackup={handleExportWorkspaceBackup}
+          onImportWorkspaceBackup={(file) => void handleImportWorkspaceBackup(file)}
+          onResetWorkspace={() => void handleResetWorkspace()}
           onClose={() => setIsPreferencesOpen(false)}
         />
       )}
@@ -4059,6 +4261,68 @@ export default function App() {
               >
                 <BookmarkPlus className="w-3.5 h-3.5" />
                 <span>Save Template</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add Review Comment Modal (replaces browser prompt) */}
+      {isCommentModalOpen && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 z-50 select-none">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!commentDraftText.trim()) return;
+              handleAddComment(commentDraftText, commentTargetElementId);
+              setIsCommentModalOpen(false);
+              setCommentDraftText('');
+              setIsRightPanelCollapsed(false);
+              setInspectorRequestedTab({ tab: 'comments', nonce: Date.now() });
+            }}
+            className="bg-[#242424] border border-[#444] rounded-lg shadow-2xl w-full max-w-md text-xs text-gray-200 overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-[#1d1d1d] border-b border-[#383838] flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <MessageSquare className="w-4 h-4 text-amber-400" />
+                <span className="font-bold text-sm text-gray-100">Add Script Review Note</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCommentModalOpen(false)}
+                className="text-gray-400 hover:text-white p-1"
+                aria-label="Close review note dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <p className="text-[11px] text-gray-400">
+                Posted as <span className="text-amber-300 font-semibold">{userProfile.displayName}</span> in the script margin comments panel.
+              </p>
+              <textarea
+                rows={4}
+                autoFocus
+                value={commentDraftText}
+                onChange={(e) => setCommentDraftText(e.target.value)}
+                placeholder="Write a review note, continuity question, or revision suggestion..."
+                className="w-full bg-[#151515] border border-[#3e3e3e] focus:border-[#ff8000] focus:outline-none rounded p-3 text-xs text-white"
+              />
+            </div>
+            <div className="px-4 py-3 bg-[#1e1e1e] border-t border-[#383838] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsCommentModalOpen(false)}
+                className="px-3 py-1.5 bg-[#2d2d2d] hover:bg-[#383838] text-gray-300 rounded"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!commentDraftText.trim()}
+                className="px-4 py-1.5 bg-[#ff7700] hover:bg-[#ff8c1a] disabled:opacity-40 text-black font-bold rounded"
+              >
+                Post Comment
               </button>
             </div>
           </form>

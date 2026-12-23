@@ -77,6 +77,7 @@ interface MenuBarProps {
   onRecalculate: () => void;
   onAddDayBreak?: () => void;
   onAddComment?: () => void;
+  onOpenTagElement?: () => void;
   onOpenCastingStudio?: () => void;
   onOpenCastCrew?: () => void;
   onOpenCharacterBreakdown?: () => void;
@@ -136,6 +137,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   onRecalculate,
   onAddDayBreak,
   onAddComment,
+  onOpenTagElement,
   onOpenCastingStudio,
   onOpenCastCrew,
   onOpenCharacterBreakdown,
@@ -1090,7 +1092,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                 <span>Add Margin Sticky Comment</span>
               </button>
               <button
-                onClick={() => setOpenMenu(null)}
+                onClick={() => {
+                  if (onOpenTagElement) onOpenTagElement();
+                  setOpenMenu(null);
+                }}
                 className="w-full text-left px-3 py-1.5 hover:bg-[#ff7700] hover:text-white flex items-center space-x-2 text-xs"
               >
                 <TagIcon className="w-3.5 h-3.5 text-indigo-400" />
